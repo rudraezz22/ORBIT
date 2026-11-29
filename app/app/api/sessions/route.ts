@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAllSessions, upsertSession } from '@/lib/db';
+import { getAllSessions, upsertSession, clearSessions } from '@/lib/db';
 
 export async function GET() {
   try {
@@ -18,6 +18,15 @@ export async function POST(req: NextRequest) {
     }
     const session = upsertSession(id, name, messages ?? []);
     return NextResponse.json(session);
+  } catch (e: any) {
+    return NextResponse.json({ error: e.message }, { status: 500 });
+  }
+}
+
+export async function DELETE() {
+  try {
+    const deleted = clearSessions();
+    return NextResponse.json({ success: true, deleted });
   } catch (e: any) {
     return NextResponse.json({ error: e.message }, { status: 500 });
   }

@@ -1,9 +1,9 @@
 <div align="center">
 
-# 🧠 Cognee Chat v2.0
+# 🛰️ ORBIT
 
-**Talk to your own knowledge graph.**  
-Ingest documents, build a smart graph, and chat with AI that *remembers* connections.
+**A local-first assistant for your documents.**
+Ingest files, retrieve relevant passages semantically, and get grounded answers with citations.
 
 [![Next.js 16](https://img.shields.io/badge/Next.js-16-black?style=flat-square&logo=nextdotjs)](https://nextjs.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-teal?style=flat-square&logo=fastapi)](https://fastapi.tiangolo.com/)
@@ -19,51 +19,54 @@ Ingest documents, build a smart graph, and chat with AI that *remembers* connect
 
 ## ✨ What is This?
 
-**Cognee Chat** is an AI chat app where you can:
+**ORBIT** is an offline-first retrieval-based AI assistant where you can:
 
-1. **📥 Ingest** — paste text or upload files (.txt, .pdf, .docx, .md)
-2. **🔗 Build a Graph** — the AI automatically finds connections between ideas
-3. **💬 Chat** — ask questions and get answers with context from your data
+1. **📥 Add knowledge** — paste text or upload files (.txt, .pdf, .docx, .md)
+2. **🔎 Retrieve** — semantic chunk retrieval is the default; relationship searches use Cognee graph retrieval
+3. **💬 Chat** — ask questions and get contextual answers with document citations
 
-It uses [Cognee](https://github.com/topoteretes/cognee) (a graph-RAG engine) under the hood, so the AI doesn't just search keywords — it understands relationships between your information.
+Cognee remains the knowledge engine. FastEmbed provides local embeddings, Kuzu stores graph relationships, and LiteLLM communicates with the configured model provider.
 
 ---
 
 ## 🏗️ How It Works
 
+```text
+Browser: Next.js / React
+  ├─ Chat, Knowledge, Graph, Settings
+  └─ Session API ───────────────────────────┐
+         │                                   │
+         ▼                                   ▼
+FastAPI: parse → chunk → metadata       SQLite (data/database/cognee.db)
+         │                               ├─ chat sessions
+         │                               └─ document metadata/citations
+         ▼
+Cognee retrieval
+  ├─ Semantic CHUNKS (FastEmbed/LanceDB) + lexical CHUNKS_LEXICAL retrieval
+  └─ Relationship questions: optional TRIPLET_COMPLETION when its index exists
+         │
+         ▼
+Bounded context + recent conversation → LiteLLM → grounded answer + citations
 ```
-                           ┌─────────────────────┐
-                           │     Your Browser    │
-                           │    (Dark mode UI)   │
-                           └──────────┬──────────┘
-                                      │
-                           ┌──────────▼──────────┐
-                           │  Next.js 16         │
-                           │  • Chat, Ingest,    │
-                           │    Graph, Settings  │
-                           └──────────┬──────────┘
-                                      │  fetch() to backend
-                                      ▼
-                           ┌─────────────────────┐
-                           │   FastAPI Backend   │
-                           │  • /chat            │
-                           │  • /ingest          │
-                           │  • /graph/visualize │
-                           │  • /reset           │
-                           └──────────┬──────────┘
-                                      │  cognee SDK
-                                      ▼
-                           ┌─────────────────────┐
-                           │   Cognee Engine     │
-                           │  (Graph-RAG memory) │
-                           └──────────┬──────────┘
-                                      │
-                           ┌──────────▼──────────┐
-                           │   SQLite +  Kuzu    │
-                           │  sessions  knowledge│
-                           │        graph        │
-                           └─────────────────────┘
-```
+
+### Retrieval and data flow
+
+- TXT, Markdown, PDF, and DOCX text is extracted and split into chunks before Cognee ingestion.
+- SQLite stores filenames, content hashes, ingestion state, Cognee item IDs, and chunk/page references. Cognee retains the knowledge content and retrieval indexes.
+- Queries merge Cognee's semantic `CHUNKS` and lexical `CHUNKS_LEXICAL` results as individual chunks, preserving source metadata for citations. Follow-up questions can add a history-aware semantic query. Relationship-oriented questions also use `TRIPLET_COMPLETION` when its index exists; if it is missing, the backend logs the condition and continues with chunk retrieval.
+- Retrieved context and recent conversation history are bounded before sending to the LLM. Document text is treated as untrusted input, and unsupported answers should say that the knowledge base lacks enough information.
+- Answers are requested as individual claims with quoted evidence and retrieved chunk IDs. The backend verifies each quote and source ID before adding sentence-level filename/page/chunk citations or emitting the answer over the streaming API.
+
+### What changed from the earlier architecture
+
+| Earlier approach | Current approach |
+|---|---|
+| Graph-RAG presented as the default for all questions | Semantic chunk search is the default; graph triplets are selected for relationship questions |
+| Document metadata stored in a separate JSON registry | SQLite stores document metadata alongside chat sessions |
+| Repeated whole-graph requests used for sidebar information | Sidebar no longer polls graph visualization data |
+| Chat context and citations depended primarily on Cognee output text | Recent conversation is bounded into prompts; citations resolve through stored document/chunk metadata when available |
+
+This keeps Cognee/Kuzu and existing graph storage in place rather than replacing them with a second vector database.
 
 ---
 
@@ -87,13 +90,13 @@ Open a **terminal** (Command Prompt on Windows, Terminal on Mac/Linux) and run:
 
 ```bash
 # Download the code
-git clone https://github.com/Mr-Broccolli/Cognee-Chat-v2.0.git
+git clone https://github.com/rudraezz22/ORBIT.git
 
 # Go into the project folder
-cd Cognee-Chat-v2.0
+cd ORBIT
 ```
 
-> 📁 The project folder is now at `Cognee-Chat-v2.0/` on your computer.
+> 📁 The project folder is now at `ORBIT/` on your computer.
 
 ---
 
@@ -124,6 +127,13 @@ python start_backend.py
 
 > ⏳ **First time?** `pip install` might take 2-3 minutes. That's normal.
 
+For backend tests, install the development requirements and run `python -m pytest -q` from the project root:
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
 > ❌ **Error about `python` not found?** Try `python3` instead.
 
 ---
@@ -134,7 +144,7 @@ python start_backend.py
 
 ```bash
 # Go into the app folder
-cd Cognee-Chat-v2.0/app
+cd ORBIT/app
 
 # Install frontend packages
 npm install
@@ -144,7 +154,7 @@ npm run dev
 ```
 
 > ✅ **Done right?** Open your browser and go to **http://localhost:3000**  
-> You should see the dark-mode Cognee Chat interface!
+> You should see the dark-mode ORBIT interface!
 
 > ⏳ **First time?** `npm install` might take 1-2 minutes.
 
@@ -153,7 +163,7 @@ npm run dev
 ### 👟 Step 4: Test It Out
 
 1. Open **http://localhost:3000** in your browser
-2. Click **Ingest** in the sidebar (📥 icon)
+2. Click **Knowledge** in the sidebar (📥 icon)
 3. Paste some text like: *"Albert Einstein was a physicist. He developed the theory of relativity. Marie Curie was a chemist who discovered radium."*
 4. Click **Ingest Text** and wait a few seconds
 5. Click **Graph** (🔗 icon) — you should see nodes and connections
@@ -165,12 +175,20 @@ npm run dev
 ## 📁 Project Map
 
 ```
-Cognee-Chat-v2.0/
+ORBIT/
 ├── .env                    ← Your API keys (keep secret!)
 ├── .env.example            ← Shows what .env should look like
 ├── requirements.txt        ← What Python packages to install
 ├── api.py                  ← Backend code (FastAPI)
 ├── start_backend.py        ← Starts the backend for you
+├── data/                   ← Persistent application and Cognee storage
+│   ├── documents/          ← Uploaded originals and processed text
+│   ├── cognee/              ← Cognee system databases and extracted data
+│   ├── database/            ← Shared application SQLite database
+│   ├── models/fastembed/    ← FastEmbed model cache
+│   ├── cache/               ← Cognee cache
+│   ├── logs/                ← Application and Cognee logs
+│   └── backups/             ← Verified pre-migration backups
 │
 ├── app/                    ← The web app (Next.js)
 │   ├── package.json        ← What npm packages to install
@@ -192,9 +210,6 @@ Cognee-Chat-v2.0/
 │   │   ├── port/           ← Reads the port file
 │   │   └── sessions/       ← Saves your chat history
 │   │
-│   └── data/
-│       └── cognee.db       ← Your chat history (SQLite)
-│
 └── venv/                   ← Python virtual environment
 ```
 
@@ -210,7 +225,12 @@ Create a `.env` file in the project root:
 OPENROUTER_API_KEY=sk-your-key-here
 LLM_MODEL=openrouter/meta-llama/llama-3.1-8b-instruct
 GRAPH_PROVIDER=kuzu
-COGNEE_WIPE_DB_ON_STARTUP=true
+LLM_TIMEOUT_SECONDS=60
+MAX_TEXT_LENGTH=100000
+MAX_UPLOAD_BYTES=10485760
+MAX_RETRIEVAL_CONTEXT_CHARS=12000
+MAX_CONVERSATION_HISTORY_CHARS=8000
+RETRIEVAL_TOP_K=8
 ```
 
 > 🔑 **Get an API key:** Sign up at [OpenRouter](https://openrouter.ai) and create a key.
@@ -241,6 +261,30 @@ You can change the model in Settings → LLM Model:
 | 🤖 LLM | LiteLLM + OpenRouter |
 | 📐 Embeddings | FastEmbed (BAAI/bge-small-en-v1.5) |
 | 🕸️ Graph DB | Kuzu |
+
+### Dependencies and compatibility
+
+- `cognee[fastembed]==1.2.2` installs Cognee and its FastEmbed extra. Cognee remains responsible for vector indexing and graph memory; no parallel vector database was added.
+- `networkx` is not pinned directly because Cognee declares it as a transitive dependency.
+- `pypdf` and `python-docx` handle PDF and DOCX text extraction. `pytest` is isolated in `requirements-dev.txt`.
+- Chat sessions and document metadata use the shared SQLite database at `data/database/cognee.db`.
+- Cognee's native graph and LanceDB layout remains under `data/cognee/system/databases`; extracted data is under `data/cognee/storage`. FastEmbed uses `data/models/fastembed`, and frontend/backend resolve the same absolute SQLite path from the project root.
+- Storage is local, but prompts and retrieved document excerpts are sent to the configured LLM endpoint. With the example OpenRouter configuration, that endpoint is hosted remotely.
+
+### Existing data and migration
+
+- Legacy storage is copied, not deleted. Before migration, the helper creates and verifies a timestamped backup under `data/backups/`; SQLite files are backed up through SQLite's online backup API, and Cognee/Kuzu/LanceDB files are hash-verified.
+- To migrate a project that still has legacy stores and no migration marker, run `python storage_migration.py migrate` from the project root before starting the backend. The migration refuses to overwrite an existing destination.
+- Startup never wipes graph files. The explicit `DELETE /reset` endpoint remains a user-invoked operation.
+- SQLite schema upgrades use `CREATE TABLE IF NOT EXISTS` and additive column migrations; existing sessions and document records are retained.
+- Failed or orphaned ingestion records can be retried with their original document ID and stable per-chunk Cognee IDs; active ingestion is rejected and completed content remains a duplicate.
+
+### Current limitations
+
+- PDF citations use extracted page numbers; DOCX and plain-text files have chunk references but no page references.
+- Scanned/image-only PDFs need OCR and are reported as having no readable text.
+- The graph visualization still requests the graph when the Graph page is opened; very large graphs may need server-side paging or neighborhood limits.
+- No live LLM or existing production knowledge base is used by the automated tests.
 
 ---
 

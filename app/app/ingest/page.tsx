@@ -1,7 +1,17 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
+
+interface KnowledgeDocument {
+  id: string;
+  filename: string;
+  content_type: string;
+  status: string;
+  chunk_count: number;
+  created_at: number;
+  error?: string | null;
+}
 
 export default function IngestPage() {
   const [textInput, setTextInput] = useState('');
@@ -10,6 +20,23 @@ export default function IngestPage() {
   const [resetting, setResetting] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [statusType, setStatusType] = useState<'success' | 'error' | null>(null);
+  const [documents, setDocuments] = useState<KnowledgeDocument[]>([]);
+  const [loadingDocuments, setLoadingDocuments] = useState(true);
+
+  const refreshDocuments = async () => {
+    try {
+      const result = await api.getDocuments();
+      setDocuments(result.documents ?? []);
+    } catch (e: any) {
+      showStatus(`Could not load documents: ${e.message}`, 'error');
+    } finally {
+      setLoadingDocuments(false);
+    }
+  };
+
+  useEffect(() => {
+    refreshDocuments();
+  }, []);
 
   const showStatus = (msg: string, type: 'success' | 'error') => {
     setStatus(msg);
@@ -26,6 +53,7 @@ export default function IngestPage() {
       const res = await api.ingestText(text);
       setTextInput('');
       showStatus(res.message || 'Text ingested successfully.', 'success');
+      await refreshDocuments();
     } catch (e: any) {
       showStatus(`Ingest failed: ${e.message}`, 'error');
     } finally {
@@ -45,6 +73,7 @@ export default function IngestPage() {
       const res = await api.ingestFile(file);
       setFile(null);
       showStatus(res.message || `File "${file.name}" uploaded.`, 'success');
+      await refreshDocuments();
     } catch (e: any) {
       showStatus(`Upload failed: ${e.message}`, 'error');
     } finally {
@@ -53,16 +82,30 @@ export default function IngestPage() {
   };
 
   const resetAll = async () => {
-    if (!window.confirm('This will permanently delete ALL knowledge graph data. Are you sure?')) return;
+    if (!window.confirm('This permanently deletes all knowledge graph data and chat sessions. This cannot be undone. Continue?')) return;
     setResetting(true);
     setStatus(null);
     try {
       await api.reset();
-      showStatus('Knowledge graph wiped clean. All local state cleared.', 'success');
+      await api.clearSessions();
+      await refreshDocuments();
+      window.dispatchEvent(new Event('sessions-updated'));
+      showStatus('Knowledge graph and chat sessions cleared.', 'success');
     } catch (e: any) {
       showStatus(`Reset failed: ${e.message}`, 'error');
     } finally {
       setResetting(false);
+    }
+  };
+
+  const deleteDocument = async (document: KnowledgeDocument) => {
+    if (!window.confirm(`Delete "${document.filename}" from the knowledge base?`)) return;
+    try {
+      await api.deleteDocument(document.id);
+      await refreshDocuments();
+      showStatus(`Deleted "${document.filename}".`, 'success');
+    } catch (e: any) {
+      showStatus(`Delete failed: ${e.message}`, 'error');
     }
   };
 
@@ -107,7 +150,7 @@ export default function IngestPage() {
           <p className="text-sm text-text-muted mb-4">Upload .txt, .pdf, .docx, or .md files.</p>
           <div className="flex items-center gap-3">
             <label className="flex-1 flex items-center gap-3 px-4 py-3 bg-bg-tertiary border border-border-primary border-dashed rounded-xl cursor-pointer hover:border-accent/50 transition-colors">
-              <input type="file" accept=".txt,.pdf,.doc,.docx,.md" onChange={handleFileChange} className="sr-only" disabled={isProcessing} />
+              <input type="file" accept=".txt,.pdf,.docx,.md" onChange={handleFileChange} className="sr-only" disabled={isProcessing} />
               <span className="text-2xl">📄</span>
               <div>
                 <p className="text-sm text-text-primary">{file ? file.name : 'Choose a file'}</p>
@@ -135,6 +178,40 @@ export default function IngestPage() {
           </div>
         </section>
 
+        <section>
+          <div className="flex items-center justify-between mb-3">
+            <div>
+              <h2 className="text-lg font-semibold text-text-primary">Knowledge Documents</h2>
+              <p className="text-sm text-text-muted">Indexed documents and ingestion status.</p>
+            </div>
+            <button onClick={refreshDocuments} className="text-xs text-accent hover:underline">Refresh</button>
+          </div>
+          {loadingDocuments ? (
+            <p className="text-sm text-text-muted">Loading documents...</p>
+          ) : documents.length === 0 ? (
+            <p className="text-sm text-text-muted rounded-xl border border-border-primary p-4">No documents indexed yet.</p>
+          ) : (
+            <div className="space-y-2">
+              {documents.map(document => (
+                <div key={document.id} className="flex items-center justify-between gap-4 rounded-xl border border-border-primary bg-bg-secondary p-4">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium text-text-primary">{document.filename}</p>
+                    <p className="text-xs text-text-muted">{document.chunk_count} chunks · {document.status}</p>
+                    {document.error && <p className="text-xs text-red-400">{document.error}</p>}
+                  </div>
+                  <button
+                    onClick={() => deleteDocument(document)}
+                    disabled={document.status === 'processing'}
+                    className="shrink-0 rounded-lg border border-red-500/30 px-3 py-1.5 text-xs text-red-400 hover:bg-red-500/10 disabled:opacity-40"
+                  >
+                    Delete
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
         {/* Status Messages */}
         {status && (
           <div className={`px-4 py-3 rounded-xl text-sm font-medium ${
@@ -150,7 +227,7 @@ export default function IngestPage() {
             <span className="text-red-400 text-lg">⚠️</span>
             <h3 className="text-lg font-semibold text-red-400">Danger Zone</h3>
           </div>
-          <p className="text-sm text-text-muted">Irreversibly wipe the entire knowledge graph and all ingested data.</p>
+          <p className="text-sm text-text-muted">Irreversibly wipe the entire knowledge graph and all saved chat sessions.</p>
           <button
             onClick={resetAll}
             disabled={resetting}

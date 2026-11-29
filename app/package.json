@@ -1,12 +1,13 @@
 {
-  "name": "frontend",
+  "name": "orbit",
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
-    "lint": "eslint"
+    "dev": "node ./scripts/with-project-storage.mjs dev",
+    "build": "node ./scripts/with-project-storage.mjs build",
+    "start": "node ./scripts/with-project-storage.mjs start",
+    "lint": "eslint",
+    "test:storage": "node --test ./scripts/project-storage.test.mjs"
   },
   "dependencies": {
     "@types/dagre": "^0.7.54",

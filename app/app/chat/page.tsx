@@ -13,6 +13,13 @@ interface Message {
   sources?: string[];
 }
 
+interface StreamEvent {
+  token?: string;
+  answer?: string;
+  sources?: string[];
+  error?: string;
+}
+
 function ChatContent() {
   const searchParams = useSearchParams();
   const sessionId = searchParams.get('id');
@@ -22,6 +29,7 @@ function ChatContent() {
   const [loading, setLoading] = useState(false);
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
   const [streamingText, setStreamingText] = useState('');
+  const [streamingSources, setStreamingSources] = useState<string[]>([]);
   const [initialLoading, setInitialLoading] = useState(true);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -72,6 +80,7 @@ function ChatContent() {
     if (!text || loading) return;
     setLoading(true);
     setStreamingText('');
+    setStreamingSources([]);
     const sid = currentSessionId || crypto.randomUUID();
     if (!currentSessionId) setCurrentSessionId(sid);
 
@@ -82,13 +91,26 @@ function ChatContent() {
 
     const controller = new AbortController();
     abortRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort(), 120000);
+    let partialAnswer = '';
+    let partialSources: string[] = [];
 
     try {
       const baseUrl = await getBaseUrl();
       const res = await fetch(`${baseUrl}/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'text/event-stream',
+        },
+        body: JSON.stringify({
+          text,
+          stream: true,
+          history: messages.slice(-8).map(msg => ({
+            role: msg.isUser ? 'user' : 'assistant',
+            text: msg.text,
+          })),
+        }),
         signal: controller.signal,
       });
 
@@ -98,34 +120,56 @@ function ChatContent() {
         const reader = res.body?.getReader();
         if (!reader) throw new Error('No response body');
         const decoder = new TextDecoder();
-        let fullText = '';
+        let buffer = '';
+        let finished = false;
 
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          const chunk = decoder.decode(value, { stream: true });
-          for (const line of chunk.split('\n')) {
-            if (line.startsWith('data: ')) {
-              try {
-                const data = JSON.parse(line.slice(6));
-                if (data.token) {
-                  fullText += data.token;
-                  setStreamingText(fullText);
-                }
-                if (data.answer) {
-                  fullText = data.answer;
-                  setStreamingText(fullText);
-                  break;
-                }
-              } catch { /* skip non-JSON SSE lines */ }
+        const handleFrame = (frame: string) => {
+          for (const line of frame.split(/\r?\n/)) {
+            if (!line.startsWith('data: ')) continue;
+            const rawData = line.slice(6);
+            if (rawData === '[DONE]') {
+              finished = true;
+              continue;
             }
+            const data = JSON.parse(rawData) as StreamEvent;
+            if (data.error) throw new Error(data.error);
+            if (data.token) {
+              partialAnswer += data.token;
+              setStreamingText(partialAnswer);
+            }
+            if (Array.isArray(data.sources)) {
+              partialSources = data.sources;
+              setStreamingSources(data.sources);
+            }
+            if (data.answer) {
+              partialAnswer = data.answer;
+              setStreamingText(partialAnswer);
+            }
+          }
+        };
+
+        while (!finished) {
+          const { done, value } = await reader.read();
+          if (done) {
+            buffer += decoder.decode();
+            if (buffer.trim()) handleFrame(buffer);
+            break;
+          }
+          buffer += decoder.decode(value, { stream: true });
+          let boundary = buffer.indexOf('\n\n');
+          while (boundary >= 0) {
+            const frame = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            handleFrame(frame);
+            boundary = buffer.indexOf('\n\n');
           }
         }
 
         const botMsg: Message = {
           id: crypto.randomUUID(),
-          text: fullText,
+          text: partialAnswer,
           isUser: false,
+          sources: partialSources,
         };
         const finalMsgs = [...newMsgs, botMsg];
         setMessages(finalMsgs);
@@ -144,14 +188,27 @@ function ChatContent() {
         saveSession(finalMsgs, sid, text);
       }
     } catch (e: any) {
-      if (e.name === 'AbortError') return;
+      if (e.name === 'AbortError') {
+        const stoppedMsg: Message = {
+          id: crypto.randomUUID(),
+          text: partialAnswer || 'Response generation stopped before any answer was received.',
+          isUser: false,
+          sources: partialSources,
+        };
+        const finalMsgs = [...newMsgs, stoppedMsg];
+        setMessages(finalMsgs);
+        saveSession(finalMsgs, sid, text);
+        return;
+      }
       const errMsg: Message = { id: crypto.randomUUID(), text: `Error: ${e.message}`, isUser: false };
       const finalMsgs = [...newMsgs, errMsg];
       setMessages(finalMsgs);
       saveSession(finalMsgs, sid, text);
     } finally {
+      window.clearTimeout(timeoutId);
       setLoading(false);
       setStreamingText('');
+      setStreamingSources([]);
       abortRef.current = null;
       inputRef.current?.focus();
     }
@@ -182,7 +239,7 @@ function ChatContent() {
         {messages.length === 0 && !streamingText && (
           <div className="flex items-center justify-center h-full">
             <div className="text-center space-y-2">
-              <h2 className="text-2xl font-semibold text-text-primary">Cognee Chat</h2>
+              <h2 className="text-2xl font-semibold text-text-primary">ORBIT</h2>
               <p className="text-text-muted text-sm">Ask anything about your ingested knowledge graph.</p>
             </div>
           </div>
@@ -203,22 +260,29 @@ function ChatContent() {
                   </ReactMarkdown>
                 </div>
               )}
-              {msg.sources && msg.sources.length > 0 && (
+              {!msg.isUser && (
                 <p className="text-xs text-text-muted mt-2 border-t border-border-primary pt-2">
-                  Sources: {msg.sources.join(', ')}
+                  Sources: {msg.sources?.length ? msg.sources.join(', ') : 'No sources available'}
                 </p>
               )}
             </div>
           </div>
         ))}
-        {streamingText && (
+        {(streamingText || (loading && streamingSources.length > 0)) && (
           <div className="flex justify-start">
             <div className="max-w-2xl bg-bg-tertiary text-text-primary rounded-2xl rounded-bl-md border border-border-primary px-5 py-3">
-              <div className="prose prose-invert prose-sm max-w-none">
-                <ReactMarkdown rehypePlugins={[rehypeHighlight]}>
-                  {streamingText}
-                </ReactMarkdown>
-              </div>
+              {streamingText && (
+                <div className="prose prose-invert prose-sm max-w-none">
+                  <ReactMarkdown rehypePlugins={[rehypeHighlight]}>
+                    {streamingText}
+                  </ReactMarkdown>
+                </div>
+              )}
+              {streamingSources.length > 0 && (
+                <p className="text-xs text-text-muted mt-2 border-t border-border-primary pt-2">
+                  Sources: {streamingSources.join(', ')}
+                </p>
+              )}
             </div>
           </div>
         )}

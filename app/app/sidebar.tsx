@@ -12,7 +12,7 @@ interface ChatSession {
 
 const navItems = [
   { path: '/chat', label: 'Chat', icon: '💬' },
-  { path: '/ingest', label: 'Ingest', icon: '📥' },
+  { path: '/ingest', label: 'Knowledge', icon: '📥' },
   { path: '/graph', label: 'Graph', icon: '🔗' },
   { path: '/settings', label: 'Settings', icon: '⚙' },
 ];
@@ -21,8 +21,6 @@ export default function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
   const [connected, setConnected] = useState(false);
-  const [nodeCount, setNodeCount] = useState(0);
-  const [edgeCount, setEdgeCount] = useState(0);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
@@ -44,17 +42,9 @@ export default function Sidebar() {
   }, [pathname, refreshSessions]);
 
   useEffect(() => {
-    const poll = async () => {
-      try {
-        const data = await api.getGraph();
-        setNodeCount(data.nodes?.length ?? 0);
-        setEdgeCount(data.edges?.length ?? 0);
-      } catch { /* silent */ }
-    };
-    poll();
-    const id = setInterval(poll, 30000);
-    return () => clearInterval(id);
-  }, []);
+    window.addEventListener('sessions-updated', refreshSessions);
+    return () => window.removeEventListener('sessions-updated', refreshSessions);
+  }, [refreshSessions]);
 
   const newChat = async () => {
     const data = await api.getSessions();
@@ -97,8 +87,8 @@ export default function Sidebar() {
   return (
     <aside className="w-64 bg-bg-secondary border-r border-border-primary flex flex-col shrink-0 h-full">
       <div className="p-5 border-b border-border-primary">
-        <h2 className="text-lg font-semibold text-text-primary">Cognee Chat</h2>
-        <p className="text-xs text-text-muted mt-0.5">Graph-RAG AI</p>
+        <h2 className="text-lg font-semibold text-text-primary">ORBIT</h2>
+        <p className="text-xs text-text-muted mt-0.5">Offline Retrieval Intelligence</p>
         <div className="mt-3 flex items-center gap-2">
           <span className={`inline-block w-2 h-2 rounded-full ${connected ? 'bg-accent-green' : 'bg-accent-red'}`} />
           <span className="text-xs text-text-secondary">{connected ? 'Connected' : 'Disconnected'}</span>
@@ -183,19 +173,6 @@ export default function Sidebar() {
         )}
       </div>
 
-      <div className="p-4 border-t border-border-primary">
-        <h4 className="text-xs font-medium text-text-muted uppercase tracking-wider mb-2">Graph Stats</h4>
-        <div className="flex gap-4 text-sm">
-          <div>
-            <p className="text-text-muted text-xs">Nodes</p>
-            <p className="text-text-primary font-semibold">{nodeCount}</p>
-          </div>
-          <div>
-            <p className="text-text-muted text-xs">Edges</p>
-            <p className="text-text-primary font-semibold">{edgeCount}</p>
-          </div>
-        </div>
-      </div>
     </aside>
   );
 }

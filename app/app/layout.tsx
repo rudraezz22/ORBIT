@@ -14,8 +14,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Cognee Chat v2.0",
-  description: "Graph-RAG AI Chat Application",
+  title: "ORBIT",
+  description: "Offline Retrieval-Based Intelligence Technology",
 };
 
 export default function RootLayout({

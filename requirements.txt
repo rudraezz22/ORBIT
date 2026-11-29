@@ -1,7 +1,8 @@
 fastapi==0.116.2
 uvicorn[standard]==0.34.0
-cognee==1.2.2
+cognee[fastembed]==1.2.2
 python-dotenv==1.0.1
-networkx==3.4.2
 python-multipart>=0.0.22,<1.0.0
 litellm>=1.69.0
+pypdf>=5.9.0,<7.0.0
+python-docx>=1.2.0,<2.0.0

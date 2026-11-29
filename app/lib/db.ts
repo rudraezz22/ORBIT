@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import fs from 'node:fs';
 import path from 'path';
 
 interface SessionRow {
@@ -12,18 +13,23 @@ interface SessionRow {
 export interface Session {
   id: string;
   name: string;
-  messages: any[];
+  messages: unknown[];
   created_at: number;
   updated_at: number;
 }
 
-const DB_PATH = path.join(process.cwd(), 'data', 'cognee.db');
+const DB_PATH = (() => {
+  const databasePath = process.env.APP_DATABASE_PATH;
+  if (!databasePath || !path.isAbsolute(databasePath)) {
+    throw new Error('APP_DATABASE_PATH must be set to the absolute shared SQLite path.');
+  }
+  return databasePath;
+})();
 
 let db: Database.Database | null = null;
 
 function getDb() {
   if (!db) {
-    const fs = require('fs');
     const dir = path.dirname(DB_PATH);
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
@@ -63,7 +69,7 @@ export function getSession(id: string): Session | null {
   return row ? rowToSession(row) : null;
 }
 
-export function upsertSession(id: string, name: string, messages: any[]): Session {
+export function upsertSession(id: string, name: string, messages: unknown[]): Session {
   const now = Date.now();
   const existing = getDb().prepare('SELECT * FROM sessions WHERE id = ?').get(id) as SessionRow | undefined;
   const messagesJson = JSON.stringify(messages);
@@ -78,4 +84,9 @@ export function upsertSession(id: string, name: string, messages: any[]): Sessio
 export function deleteSession(id: string): boolean {
   const result = getDb().prepare('DELETE FROM sessions WHERE id = ?').run(id);
   return result.changes > 0;
+}
+
+export function clearSessions(): number {
+  const result = getDb().prepare('DELETE FROM sessions').run();
+  return result.changes;
 }

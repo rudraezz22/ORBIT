@@ -10,6 +10,12 @@ interface Settings {
   theme: 'dark' | 'light';
 }
 
+interface BackendHealth {
+  status: string;
+  llm_model?: string;
+  graph_provider?: string;
+}
+
 const defaults: Settings = { llmModel: 'openrouter/meta-llama/llama-3.1-8b-instruct', theme: 'dark' };
 
 const loadSettings = (): Settings => {
@@ -38,13 +44,14 @@ const LLM_MODELS = [
 
 export default function SettingsPage() {
   const [settings, setSettings] = useState<Settings>(defaults);
-  const [backendHealth, setBackendHealth] = useState<any>(null);
+  const [backendHealth, setBackendHealth] = useState<BackendHealth | null>(null);
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
     const s = loadSettings();
     setSettings(s);
     applyTheme(s.theme);
+    api.setModel(s.llmModel).catch(() => {});
     api.health().then(setBackendHealth).catch(() => {});
   }, []);
 
@@ -58,6 +65,11 @@ export default function SettingsPage() {
     if (partial.theme) {
       applyTheme(partial.theme);
     }
+    if (partial.llmModel) {
+      api.setModel(partial.llmModel).catch(() => {
+        setSaved(false);
+      });
+    }
   };
 
   return (
@@ -65,13 +77,13 @@ export default function SettingsPage() {
       <div className="max-w-2xl mx-auto p-6 space-y-8">
         <div>
           <h2 className="text-lg font-semibold text-text-primary">Settings</h2>
-          <p className="text-xs text-text-muted mt-1">Configure your Cognee Chat experience</p>
+          <p className="text-xs text-text-muted mt-1">Configure your ORBIT experience</p>
         </div>
 
         <div className="space-y-6">
           <div className="bg-bg-secondary border border-border-primary rounded-xl p-5 space-y-3">
             <h3 className="text-sm font-semibold text-text-primary">LLM Model</h3>
-            <p className="text-xs text-text-muted">Default model for chat responses (must match backend .env)</p>
+            <p className="text-xs text-text-muted">Model used for chat and title responses by the running backend</p>
             <select
               value={settings.llmModel}
               onChange={e => update({ llmModel: e.target.value })}
