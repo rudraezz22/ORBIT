@@ -47,3 +47,27 @@ def test_duplicate_retry_keeps_first_original_artifact(monkeypatch, tmp_path, ca
     assert first_original.read_bytes() == b"first source file"
     assert list(originals.iterdir()) == [first_original]
     assert "preserving the first original artifact" in caplog.text
+
+
+def test_write_immutable_falls_back_when_hardlink_is_unsupported(monkeypatch, tmp_path):
+    originals = tmp_path / "documents" / "originals"
+    processed = tmp_path / "documents" / "processed"
+    monkeypatch.setattr(storage_paths, "ORIGINALS_ROOT", originals)
+    monkeypatch.setattr(storage_paths, "PROCESSED_ROOT", processed)
+
+    def fail_link(_source, _destination):
+        raise OSError(1, "hardlink is not supported")
+
+    monkeypatch.setattr(os, "link", fail_link)
+    document_id = "12345678-1234-5678-1234-567812345679"
+    original_path, processed_path = storage_paths.persist_document_artifacts(
+        document_id,
+        "notes.txt",
+        b"original bytes",
+        "processed text",
+    )
+
+    assert original_path.read_bytes() == b"original bytes"
+    assert processed_path.read_text(encoding="utf-8") == "processed text"
+    assert list(originals.glob("*.tmp")) == []
+

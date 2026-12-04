@@ -35,3 +35,22 @@ test('shared database path is project-root based, not working-directory based', 
     rmSync(temporaryDirectory, { recursive: true, force: true });
   }
 });
+
+test('an inherited PORT=0 does not make Next.js bind a random port', async () => {
+  const storage = await import('./project-storage.mjs');
+  const environment = { PORT: '0' };
+
+  assert.equal(storage.sanitizeNextPortEnvironment(environment), 3000);
+  assert.equal('PORT' in environment, false);
+});
+
+test('a valid PORT is preserved and invalid values are dropped', async () => {
+  const storage = await import('./project-storage.mjs');
+
+  assert.equal(storage.sanitizeNextPortEnvironment({ PORT: '4321' }), 4321);
+  assert.equal('PORT' in { PORT: '4321' }, true);
+
+  const invalid = { PORT: 'nope' };
+  assert.equal(storage.sanitizeNextPortEnvironment(invalid), 3000);
+  assert.equal('PORT' in invalid, false);
+});

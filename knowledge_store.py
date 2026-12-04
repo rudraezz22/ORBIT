@@ -355,6 +355,30 @@ class KnowledgeStore:
             ).fetchall()
             return [self._document(row) for row in rows]
 
+    def recover_orphaned_processing_documents(self) -> int:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT id, processing_pid FROM documents WHERE status = 'processing'"
+            ).fetchall()
+            orphaned_ids = [
+                row["id"]
+                for row in rows
+                if not self._process_is_running(row["processing_pid"])
+            ]
+            if not orphaned_ids:
+                return 0
+            connection.executemany(
+                """
+                UPDATE documents
+                SET status = 'failed',
+                    error = 'Ingestion was interrupted before completion. Retry the upload.',
+                    processing_pid = NULL
+                WHERE id = ? AND status = 'processing'
+                """,
+                [(document_id,) for document_id in orphaned_ids],
+            )
+            return len(orphaned_ids)
+
     def delete_document(self, document_id: str) -> bool:
         with self._connect() as connection:
             connection.execute("PRAGMA foreign_keys = ON")

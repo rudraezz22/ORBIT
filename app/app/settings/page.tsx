@@ -12,7 +12,9 @@ interface Settings {
 
 interface BackendHealth {
   status: string;
+  llm_provider?: string;
   llm_model?: string;
+  ollama_reachable?: boolean;
   graph_provider?: string;
 }
 
@@ -49,10 +51,19 @@ export default function SettingsPage() {
 
   useEffect(() => {
     const s = loadSettings();
-    setSettings(s);
     applyTheme(s.theme);
-    api.setModel(s.llmModel).catch(() => {});
-    api.health().then(setBackendHealth).catch(() => {});
+    api.health().then((health) => {
+      setBackendHealth(health);
+      const llmModel = health.llm_provider === 'ollama' && s.llmModel.startsWith('openrouter/')
+        ? health.llm_model ?? 'qwen3:4b'
+        : s.llmModel;
+      setSettings({ ...s, llmModel });
+      if (llmModel !== health.llm_model) {
+        api.setModel(llmModel).catch(() => {});
+      }
+    }).catch(() => {
+      setSettings(s);
+    });
   }, []);
 
   const update = (partial: Partial<Settings>) => {
@@ -89,7 +100,9 @@ export default function SettingsPage() {
               onChange={e => update({ llmModel: e.target.value })}
               className="w-full bg-bg-tertiary border border-border-primary rounded-lg px-3 py-2 text-sm text-text-primary focus:outline-none focus:ring-1 focus:ring-accent"
             >
-              {LLM_MODELS.map(m => (
+              {(backendHealth?.llm_provider === 'ollama'
+                ? [{ value: backendHealth.llm_model ?? 'qwen3:4b', label: `${backendHealth.llm_model ?? 'qwen3:4b'} (Ollama)` }]
+                : LLM_MODELS).map(m => (
                 <option key={m.value} value={m.value}>{m.label}</option>
               ))}
             </select>
@@ -128,6 +141,12 @@ export default function SettingsPage() {
                 <p className="text-text-muted">Status: <span className="text-green-400">Connected</span></p>
                 {backendHealth.llm_model && (
                   <p className="text-text-muted">LLM Model: <span className="text-text-primary">{backendHealth.llm_model}</span></p>
+                )}
+                {backendHealth.llm_provider && (
+                  <p className="text-text-muted">LLM Provider: <span className="text-text-primary">{backendHealth.llm_provider}</span></p>
+                )}
+                {backendHealth.ollama_reachable !== undefined && (
+                  <p className="text-text-muted">Ollama: <span className="text-text-primary">{backendHealth.ollama_reachable ? 'Reachable' : 'Unavailable'}</span></p>
                 )}
                 {backendHealth.graph_provider && (
                   <p className="text-text-muted">Graph Provider: <span className="text-text-primary">{backendHealth.graph_provider}</span></p>

@@ -3,9 +3,11 @@ import { createRequire } from 'node:module';
 import {
   APP_DIRECTORY,
   configureProjectStorage,
+  sanitizeNextPortEnvironment,
 } from './project-storage.mjs';
 
 configureProjectStorage();
+sanitizeNextPortEnvironment();
 const require = createRequire(import.meta.url);
 const nextCli = require.resolve('next/dist/bin/next');
 const command = process.argv[2];

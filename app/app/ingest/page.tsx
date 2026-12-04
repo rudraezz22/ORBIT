@@ -1,7 +1,11 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import {
+  documentListViewState,
+  documentStatusLabel,
+} from '@/lib/document-list.mjs';
 
 interface KnowledgeDocument {
   id: string;
@@ -13,36 +17,92 @@ interface KnowledgeDocument {
   error?: string | null;
 }
 
+const documentStatusStyles: Record<string, string> = {
+  ingested: 'bg-accent-green/10 text-accent-green',
+  completed: 'bg-accent-green/10 text-accent-green',
+  complete: 'bg-accent-green/10 text-accent-green',
+  partial: 'bg-amber-500/10 text-amber-400',
+  processing: 'bg-blue-500/10 text-blue-400',
+  failed: 'bg-red-500/10 text-red-400',
+};
+
 export default function IngestPage() {
   const [textInput, setTextInput] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [ingesting, setIngesting] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
-  const [statusType, setStatusType] = useState<'success' | 'error' | null>(null);
+  const [statusType, setStatusType] = useState<'success' | 'warning' | 'error' | null>(null);
   const [documents, setDocuments] = useState<KnowledgeDocument[]>([]);
   const [loadingDocuments, setLoadingDocuments] = useState(true);
+  const [documentsError, setDocumentsError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const refreshDocuments = async () => {
-    try {
-      const result = await api.getDocuments();
-      setDocuments(result.documents ?? []);
-    } catch (e: any) {
-      showStatus(`Could not load documents: ${e.message}`, 'error');
-    } finally {
-      setLoadingDocuments(false);
-    }
-  };
-
-  useEffect(() => {
-    refreshDocuments();
-  }, []);
-
-  const showStatus = (msg: string, type: 'success' | 'error') => {
+  const showStatus = useCallback((msg: string, type: 'success' | 'warning' | 'error') => {
     setStatus(msg);
     setStatusType(type);
     setTimeout(() => { setStatus(null); setStatusType(null); }, 4000);
-  };
+  }, []);
+
+  const refreshDocuments = useCallback(async (showError = true) => {
+    try {
+      const result = await api.getDocuments();
+      setDocuments(result.documents);
+      setDocumentsError(null);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      setDocumentsError(message);
+      if (showError) {
+        showStatus(`Could not load documents: ${message}`, 'error');
+      }
+    } finally {
+      setLoadingDocuments(false);
+    }
+  }, [showStatus]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void refreshDocuments(); }, 0);
+    return () => window.clearTimeout(timer);
+  }, [refreshDocuments]);
+
+  const hasProcessingDocuments = documents.some((document) => document.status === 'processing');
+  const documentListState = documentListViewState(
+    loadingDocuments,
+    documentsError,
+    documents.length,
+  );
+  useEffect(() => {
+    if (!hasProcessingDocuments) return;
+
+    let active = true;
+    let timer: number | undefined;
+    let controller: AbortController | undefined;
+    const pollDocuments = async () => {
+      const currentController = new AbortController();
+      controller = currentController;
+      try {
+        const result = await api.getDocuments(currentController.signal);
+        if (active && !currentController.signal.aborted) {
+          setDocuments(result.documents);
+          setDocumentsError(null);
+        }
+      } catch (error) {
+        if (active && !currentController.signal.aborted) {
+          setDocumentsError(error instanceof Error ? error.message : 'Unknown error');
+          console.warn('Document status poll failed; retrying.', error);
+        }
+      } finally {
+        if (active) timer = window.setTimeout(pollDocuments, 5000);
+      }
+    };
+
+    timer = window.setTimeout(pollDocuments, 5000);
+    return () => {
+      active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+      controller?.abort();
+    };
+  }, [hasProcessingDocuments]);
 
   const ingestText = async () => {
     const text = textInput.trim();
@@ -52,11 +112,17 @@ export default function IngestPage() {
     try {
       const res = await api.ingestText(text);
       setTextInput('');
-      showStatus(res.message || 'Text ingested successfully.', 'success');
-      await refreshDocuments();
-    } catch (e: any) {
-      showStatus(`Ingest failed: ${e.message}`, 'error');
+      showStatus(
+        res.message || 'Text ingested successfully.',
+        res.status === 'partial' ? 'warning' : 'success',
+      );
+    } catch (error) {
+      showStatus(
+        `Ingest failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
+        'error',
+      );
     } finally {
+      await refreshDocuments(false);
       setIngesting(false);
     }
   };
@@ -72,11 +138,18 @@ export default function IngestPage() {
     try {
       const res = await api.ingestFile(file);
       setFile(null);
-      showStatus(res.message || `File "${file.name}" uploaded.`, 'success');
-      await refreshDocuments();
-    } catch (e: any) {
-      showStatus(`Upload failed: ${e.message}`, 'error');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      showStatus(
+        res.message || `File "${file.name}" uploaded.`,
+        res.status === 'partial' ? 'warning' : 'success',
+      );
+    } catch (error) {
+      showStatus(
+        `Upload failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
+        'error',
+      );
     } finally {
+      await refreshDocuments(false);
       setIngesting(false);
     }
   };
@@ -91,8 +164,11 @@ export default function IngestPage() {
       await refreshDocuments();
       window.dispatchEvent(new Event('sessions-updated'));
       showStatus('Knowledge graph and chat sessions cleared.', 'success');
-    } catch (e: any) {
-      showStatus(`Reset failed: ${e.message}`, 'error');
+    } catch (error) {
+      showStatus(
+        `Reset failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
+        'error',
+      );
     } finally {
       setResetting(false);
     }
@@ -104,8 +180,11 @@ export default function IngestPage() {
       await api.deleteDocument(document.id);
       await refreshDocuments();
       showStatus(`Deleted "${document.filename}".`, 'success');
-    } catch (e: any) {
-      showStatus(`Delete failed: ${e.message}`, 'error');
+    } catch (error) {
+      showStatus(
+        `Delete failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
+        'error',
+      );
     }
   };
 
@@ -150,7 +229,7 @@ export default function IngestPage() {
           <p className="text-sm text-text-muted mb-4">Upload .txt, .pdf, .docx, or .md files.</p>
           <div className="flex items-center gap-3">
             <label className="flex-1 flex items-center gap-3 px-4 py-3 bg-bg-tertiary border border-border-primary border-dashed rounded-xl cursor-pointer hover:border-accent/50 transition-colors">
-              <input type="file" accept=".txt,.pdf,.docx,.md" onChange={handleFileChange} className="sr-only" disabled={isProcessing} />
+              <input ref={fileInputRef} type="file" accept=".txt,.pdf,.docx,.md" onChange={handleFileChange} className="sr-only" disabled={isProcessing} />
               <span className="text-2xl">📄</span>
               <div>
                 <p className="text-sm text-text-primary">{file ? file.name : 'Choose a file'}</p>
@@ -182,40 +261,78 @@ export default function IngestPage() {
           <div className="flex items-center justify-between mb-3">
             <div>
               <h2 className="text-lg font-semibold text-text-primary">Knowledge Documents</h2>
-              <p className="text-sm text-text-muted">Indexed documents and ingestion status.</p>
+              <p className="text-sm text-text-muted">Uploaded documents and ingestion status.</p>
             </div>
-            <button onClick={refreshDocuments} className="text-xs text-accent hover:underline">Refresh</button>
+            <button onClick={() => refreshDocuments()} className="text-xs text-accent hover:underline">Refresh</button>
           </div>
-          {loadingDocuments ? (
+          {documentListState === 'loading' ? (
             <p className="text-sm text-text-muted">Loading documents...</p>
-          ) : documents.length === 0 ? (
-            <p className="text-sm text-text-muted rounded-xl border border-border-primary p-4">No documents indexed yet.</p>
+          ) : documentListState === 'error' ? (
+            <p role="alert" className="text-sm text-red-400 rounded-xl border border-red-500/30 p-4">
+              Could not load the document list: {documentsError}. Check the backend/database connection and try Refresh again.
+            </p>
+          ) : documentListState === 'empty' ? (
+            <p className="text-sm text-text-muted rounded-xl border border-border-primary p-4">
+              Your knowledge base is empty. Upload a document or add text to get started.
+            </p>
           ) : (
-            <div className="space-y-2">
-              {documents.map(document => (
-                <div key={document.id} className="flex items-center justify-between gap-4 rounded-xl border border-border-primary bg-bg-secondary p-4">
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-text-primary">{document.filename}</p>
-                    <p className="text-xs text-text-muted">{document.chunk_count} chunks · {document.status}</p>
-                    {document.error && <p className="text-xs text-red-400">{document.error}</p>}
-                  </div>
-                  <button
-                    onClick={() => deleteDocument(document)}
-                    disabled={document.status === 'processing'}
-                    className="shrink-0 rounded-lg border border-red-500/30 px-3 py-1.5 text-xs text-red-400 hover:bg-red-500/10 disabled:opacity-40"
-                  >
-                    Delete
-                  </button>
-                </div>
-              ))}
-            </div>
+            <>
+              {documentListState === 'documents-with-error' && (
+                <p role="alert" className="mb-3 rounded-xl border border-red-500/30 p-4 text-sm text-red-400">
+                  Could not refresh the document list: {documentsError}. Existing entries are shown below when available.
+                </p>
+              )}
+              <div className="space-y-2">
+                {documents.map(document => {
+                  const normalizedStatus = document.status.toLowerCase();
+                  const statusLabel = documentStatusLabel(document.status);
+                  const statusStyle = documentStatusStyles[normalizedStatus] ?? 'bg-bg-tertiary text-text-muted';
+                  const createdAt = new Date(document.created_at);
+                  return (
+                    <div key={document.id} className="flex items-center justify-between gap-4 rounded-xl border border-border-primary bg-bg-secondary p-4">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-text-primary">{document.filename}</p>
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-text-muted">
+                          <span>{document.chunk_count} chunks</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{document.content_type}</span>
+                          <span aria-hidden="true">·</span>
+                          <time dateTime={createdAt.toISOString()}>
+                            Added {createdAt.toLocaleDateString()}
+                          </time>
+                          <span className={`rounded-full px-2 py-0.5 font-medium ${statusStyle}`}>
+                            {statusLabel}
+                          </span>
+                        </div>
+                        {document.error && (
+                          <p className={`mt-1 text-xs ${normalizedStatus === 'partial' ? 'text-amber-400' : 'text-red-400'}`}>
+                            {document.error}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        onClick={() => deleteDocument(document)}
+                        disabled={document.status === 'processing'}
+                        className="shrink-0 rounded-lg border border-red-500/30 px-3 py-1.5 text-xs text-red-400 hover:bg-red-500/10 disabled:opacity-40"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
           )}
         </section>
 
         {/* Status Messages */}
         {status && (
           <div className={`px-4 py-3 rounded-xl text-sm font-medium ${
-            statusType === 'success' ? 'bg-accent-green/10 text-accent-green border border-accent-green/20' : 'bg-red-500/10 text-red-400 border border-red-500/20'
+            statusType === 'success'
+              ? 'bg-accent-green/10 text-accent-green border border-accent-green/20'
+              : statusType === 'warning'
+                ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
+                : 'bg-red-500/10 text-red-400 border border-red-500/20'
           }`}>
             {status}
           </div>

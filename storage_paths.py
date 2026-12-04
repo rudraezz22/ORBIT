@@ -107,5 +107,8 @@ def _write_immutable(path: Path, content: bytes) -> None:
         except FileExistsError:
             if not path.is_file() or path.read_bytes() != content:
                 raise FileExistsError(f"Existing document artifact does not match: {path}")
+        except OSError:
+            os.replace(temporary_path, path)
+            return
     finally:
         temporary_path.unlink(missing_ok=True)

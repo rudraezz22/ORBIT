@@ -1,29 +1,59 @@
-let cachedBaseUrl: string | null = null;
+import { parseBackendHealth } from './backend-health.mjs';
+import { parseDocumentsResponse } from './document-list.mjs';
+
+let cachedBaseUrl: { value: string; expiresAt: number } | null = null;
+const BASE_URL_CACHE_MS = 15000;
+const DOCUMENT_INGESTION_TIMEOUT_MS = 90 * 60 * 1000;
 
 async function fetchBackend(input: string, init: RequestInit = {}, timeoutMs = 120000) {
   const baseUrl = await getBaseUrl();
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const callerSignal = init.signal;
+  const abortFromCaller = () => controller.abort(callerSignal?.reason);
+  if (callerSignal?.aborted) {
+    abortFromCaller();
+  } else {
+    callerSignal?.addEventListener('abort', abortFromCaller, { once: true });
+  }
   try {
     return await fetch(`${baseUrl}${input}`, {
       ...init,
-      signal: init.signal ? init.signal : controller.signal,
+      signal: controller.signal,
     });
   } finally {
     clearTimeout(timeout);
+    callerSignal?.removeEventListener('abort', abortFromCaller);
   }
 }
 
 export const getBaseUrl = async () => {
-  if (cachedBaseUrl) return cachedBaseUrl;
+  if (cachedBaseUrl && cachedBaseUrl.expiresAt > Date.now()) {
+    return cachedBaseUrl.value;
+  }
   try {
-    const res = await fetch('/api/port');
-    const data = await res.json();
-    cachedBaseUrl = `http://localhost:${data.port}`;
-    return cachedBaseUrl;
+    const response = await fetch('/api/port', { cache: 'no-store' });
+    if (!response.ok) throw new Error(`Backend port lookup failed: ${response.status}`);
+    const data: { port?: unknown } = await response.json();
+    if (
+      typeof data.port !== 'number'
+      || !Number.isInteger(data.port)
+      || data.port < 1
+      || data.port > 65535
+    ) {
+      throw new Error('Backend port lookup returned an invalid port.');
+    }
+    cachedBaseUrl = {
+      value: `http://127.0.0.1:${data.port}`,
+      expiresAt: Date.now() + BASE_URL_CACHE_MS,
+    };
+    return cachedBaseUrl.value;
   } catch {
-    cachedBaseUrl = 'http://localhost:8000';
-    return cachedBaseUrl;
+    cachedBaseUrl = {
+      value: 'http://127.0.0.1:8000',
+      expiresAt: Date.now() + BASE_URL_CACHE_MS,
+    };
+    return cachedBaseUrl.value;
   }
 };
 
@@ -35,7 +65,7 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text }),
-    }, 300000);
+    }, DOCUMENT_INGESTION_TIMEOUT_MS);
     if (!res.ok) throw new Error(`Failed to ingest text: ${await res.text()}`);
     return res.json();
   },
@@ -45,7 +75,7 @@ export const api = {
     const res = await fetchBackend('/ingest/file', {
       method: 'POST',
       body: formData,
-    }, 300000);
+    }, DOCUMENT_INGESTION_TIMEOUT_MS);
     if (!res.ok) throw new Error(`Failed to ingest file: ${await res.text()}`);
     return res.json();
   },
@@ -77,9 +107,10 @@ export const api = {
     if (!res.ok) throw new Error(`Failed to set model: ${await res.text()}`);
     return res.json();
   },
-  health: async () => {
-    const res = await fetchBackend('/health', {}, 30000);
-    return res.json();
+  health: async (signal?: AbortSignal) => {
+    const res = await fetchBackend('/health', { signal }, 5000);
+    if (!res.ok) throw new Error(`Backend health check failed: ${res.status}`);
+    return parseBackendHealth(await res.json());
   },
   getSessions: async () => {
     const res = await fetch('/api/sessions');
@@ -91,7 +122,7 @@ export const api = {
     if (!res.ok) return null;
     return res.json();
   },
-  saveSession: async (id: string, name: string, messages: any[]) => {
+  saveSession: async (id: string, name: string | null, messages: unknown[]) => {
     const res = await fetch('/api/sessions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -110,10 +141,10 @@ export const api = {
     if (!res.ok) throw new Error('Failed to clear sessions');
     return res.json();
   },
-  getDocuments: async () => {
-    const res = await fetchBackend('/documents');
+  getDocuments: async (signal?: AbortSignal) => {
+    const res = await fetchBackend('/documents', { signal }, 10000);
     if (!res.ok) throw new Error(`Failed to load documents: ${await res.text()}`);
-    return res.json();
+    return { documents: parseDocumentsResponse(await res.json()) };
   },
   deleteDocument: async (id: string) => {
     const res = await fetchBackend(`/documents/${encodeURIComponent(id)}`, { method: 'DELETE' });

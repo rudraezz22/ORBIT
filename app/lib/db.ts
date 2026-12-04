@@ -1,6 +1,10 @@
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'path';
+import {
+  parseStoredMessages,
+  resolveSessionName,
+} from './session-record.mjs';
 
 interface SessionRow {
   id: string;
@@ -53,7 +57,7 @@ function rowToSession(row: SessionRow): Session {
   return {
     id: row.id,
     name: row.name,
-    messages: JSON.parse(row.messages),
+    messages: parseStoredMessages(row.messages),
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -69,16 +73,28 @@ export function getSession(id: string): Session | null {
   return row ? rowToSession(row) : null;
 }
 
-export function upsertSession(id: string, name: string, messages: unknown[]): Session {
+/**
+ * @param {string} id
+ * @param {string | null} name null keeps the stored name for an existing session
+ * @param {unknown[]} messages
+ */
+export function upsertSession(id: string, name: string | null, messages: unknown[]): Session {
   const now = Date.now();
   const existing = getDb().prepare('SELECT * FROM sessions WHERE id = ?').get(id) as SessionRow | undefined;
   const messagesJson = JSON.stringify(messages);
+  const resolvedName = resolveSessionName(existing?.name, name);
   if (existing) {
-    getDb().prepare('UPDATE sessions SET name = ?, messages = ?, updated_at = ? WHERE id = ?').run(name, messagesJson, now, id);
+    getDb().prepare('UPDATE sessions SET name = ?, messages = ?, updated_at = ? WHERE id = ?').run(resolvedName, messagesJson, now, id);
   } else {
-    getDb().prepare('INSERT INTO sessions (id, name, messages, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(id, name, messagesJson, now, now);
+    getDb().prepare('INSERT INTO sessions (id, name, messages, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(id, resolvedName, messagesJson, now, now);
   }
-  return { id, name, messages, created_at: existing?.created_at ?? now, updated_at: now };
+  return {
+    id,
+    name: resolvedName,
+    messages,
+    created_at: existing?.created_at ?? now,
+    updated_at: now,
+  };
 }
 
 export function deleteSession(id: string): boolean {

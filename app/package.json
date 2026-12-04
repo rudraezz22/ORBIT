@@ -7,7 +7,8 @@
     "build": "node ./scripts/with-project-storage.mjs build",
     "start": "node ./scripts/with-project-storage.mjs start",
     "lint": "eslint",
-    "test:storage": "node --test ./scripts/project-storage.test.mjs"
+    "test:storage": "node --test ./scripts/project-storage.test.mjs",
+    "test": "node --test ./scripts/project-storage.test.mjs ./scripts/backend-health.test.mjs ./scripts/document-list.test.mjs ./scripts/chat-session.test.mjs ./scripts/session-record.test.mjs"
   },
   "dependencies": {
     "@types/dagre": "^0.7.54",

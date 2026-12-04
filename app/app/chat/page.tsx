@@ -1,28 +1,81 @@
 'use client';
 
 import { Suspense, useState, useEffect, useRef, useCallback } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import ReactMarkdown from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import { api, getBaseUrl } from '@/lib/api';
+import { chatHistoryPayload, sessionTitleFromQuestion } from '@/lib/chat-session.mjs';
 
 interface Message {
   id: string;
   text: string;
   isUser: boolean;
   sources?: string[];
+  citations?: Citation[];
+}
+
+interface Citation {
+  label: string;
+  url: string;
 }
 
 interface StreamEvent {
+  stage?: 'retrieving' | 'preparing' | 'generating' | 'verifying' | 'complete' | 'error';
+  message?: string;
+  elapsed_ms?: number;
   token?: string;
   answer?: string;
   sources?: string[];
+  citations?: Citation[];
   error?: string;
 }
 
+function escapeLeadingOrderedListMarkers(text: string): string {
+  return text.replace(/^([ \t]*\d+)\.(?=[ \t]|$)/gm, '$1\\.');
+}
+
+function SourceReferences({
+  sources,
+  citations,
+}: {
+  sources?: string[];
+  citations?: Citation[];
+}) {
+  const links = new Map((citations ?? []).map(citation => [citation.label, citation.url]));
+  return (
+    <p className="text-xs text-text-muted mt-2 border-t border-border-primary pt-2">
+      Sources:{' '}
+      {sources?.length
+        ? sources.map((source, index) => {
+            const url = links.get(source);
+            return (
+              <span key={`${source}-${index}`}>
+                {index > 0 ? '; ' : ''}
+                {url ? (
+                  <a
+                    href={url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline decoration-dotted hover:text-text-primary"
+                  >
+                    {source}
+                  </a>
+                ) : source}
+              </span>
+            );
+          })
+        : 'No sources available'}
+    </p>
+  );
+}
+
 function ChatContent() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const sessionId = searchParams.get('id');
+  const skipSessionReloadRef = useRef(false);
+  const sessionPersistedRef = useRef(false);
 
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
@@ -30,17 +83,38 @@ function ChatContent() {
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
   const [streamingText, setStreamingText] = useState('');
   const [streamingSources, setStreamingSources] = useState<string[]>([]);
+  const [streamingCitations, setStreamingCitations] = useState<Citation[]>([]);
   const [initialLoading, setInitialLoading] = useState(true);
+  const [progress, setProgress] = useState<Pick<StreamEvent, 'stage' | 'message'> | null>(null);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const scrollToBottom = useCallback(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, []);
 
-  useEffect(() => { scrollToBottom(); }, [messages, streamingText]);
+  useEffect(() => { scrollToBottom(); }, [messages, streamingText, scrollToBottom]);
+
+  useEffect(() => {
+    if (!loading) return;
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [loading]);
 
   useEffect(() => {
     const load = async () => {
+      if (skipSessionReloadRef.current) {
+        skipSessionReloadRef.current = false;
+        setInitialLoading(false);
+        return;
+      }
       setInitialLoading(true);
+      sessionPersistedRef.current = false;
       if (!sessionId) {
         const newId = crypto.randomUUID();
         setCurrentSessionId(newId);
@@ -51,7 +125,8 @@ function ChatContent() {
       const session = await api.getSession(sessionId);
       if (session) {
         setCurrentSessionId(session.id);
-        setMessages(session.messages || []);
+        sessionPersistedRef.current = true;
+        setMessages(Array.isArray(session.messages) ? session.messages : []);
       } else {
         setCurrentSessionId(sessionId);
         setMessages([]);
@@ -61,19 +136,22 @@ function ChatContent() {
     load();
   }, [sessionId]);
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  };
-
   const saveSession = useCallback(async (msgs: Message[], sid: string, firstUserText?: string) => {
     if (msgs.length === 0) return;
-    const name = firstUserText
-      ? firstUserText.slice(0, 40) + (firstUserText.length > 40 ? '...' : '')
-      : 'Chat';
+    // Only name a brand new session; later saves keep the stored name (and any rename).
+    const name = sessionPersistedRef.current
+      ? null
+      : sessionTitleFromQuestion(firstUserText ?? '');
     try {
       await api.saveSession(sid, name, msgs);
+      sessionPersistedRef.current = true;
+      window.dispatchEvent(new Event('sessions-updated'));
+      if (!sessionId) {
+        skipSessionReloadRef.current = true;
+        router.replace(`/chat?id=${encodeURIComponent(sid)}`);
+      }
     } catch { /* silent */ }
-  }, []);
+  }, [router, sessionId]);
 
   const sendMessage = useCallback(async () => {
     const text = input.trim();
@@ -81,6 +159,9 @@ function ChatContent() {
     setLoading(true);
     setStreamingText('');
     setStreamingSources([]);
+    setStreamingCitations([]);
+    setProgress({ stage: 'retrieving', message: 'Searching your knowledge base…' });
+    setElapsedSeconds(0);
     const sid = currentSessionId || crypto.randomUUID();
     if (!currentSessionId) setCurrentSessionId(sid);
 
@@ -91,9 +172,13 @@ function ChatContent() {
 
     const controller = new AbortController();
     abortRef.current = controller;
-    const timeoutId = window.setTimeout(() => controller.abort(), 120000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 360000);
     let partialAnswer = '';
     let partialSources: string[] = [];
+    let partialCitations: Citation[] = [];
+    let finalAnswer: string | null = null;
+    let finalSources: string[] | null = null;
+    let finalCitations: Citation[] | null = null;
 
     try {
       const baseUrl = await getBaseUrl();
@@ -106,10 +191,7 @@ function ChatContent() {
         body: JSON.stringify({
           text,
           stream: true,
-          history: messages.slice(-8).map(msg => ({
-            role: msg.isUser ? 'user' : 'assistant',
-            text: msg.text,
-          })),
+          history: chatHistoryPayload(messages),
         }),
         signal: controller.signal,
       });
@@ -132,8 +214,11 @@ function ChatContent() {
               continue;
             }
             const data = JSON.parse(rawData) as StreamEvent;
+            if (data.stage) {
+              setProgress({ stage: data.stage, message: data.message });
+            }
             if (data.error) throw new Error(data.error);
-            if (data.token) {
+            if (data.token && finalAnswer === null) {
               partialAnswer += data.token;
               setStreamingText(partialAnswer);
             }
@@ -141,7 +226,14 @@ function ChatContent() {
               partialSources = data.sources;
               setStreamingSources(data.sources);
             }
-            if (data.answer) {
+            if (Array.isArray(data.citations)) {
+              partialCitations = data.citations;
+              setStreamingCitations(data.citations);
+            }
+            if (typeof data.answer === 'string' && data.answer.trim()) {
+              finalAnswer = data.answer;
+              finalSources = Array.isArray(data.sources) ? data.sources : null;
+              finalCitations = Array.isArray(data.citations) ? data.citations : null;
               partialAnswer = data.answer;
               setStreamingText(partialAnswer);
             }
@@ -153,23 +245,32 @@ function ChatContent() {
           if (done) {
             buffer += decoder.decode();
             if (buffer.trim()) handleFrame(buffer);
+            if (!finished) {
+              throw new Error('The chat stream ended before completion.');
+            }
             break;
           }
           buffer += decoder.decode(value, { stream: true });
-          let boundary = buffer.indexOf('\n\n');
-          while (boundary >= 0) {
+          let boundaryMatch = /\r?\n\r?\n/.exec(buffer);
+          while (boundaryMatch) {
+            const boundary = boundaryMatch.index;
             const frame = buffer.slice(0, boundary);
-            buffer = buffer.slice(boundary + 2);
+            buffer = buffer.slice(boundary + boundaryMatch[0].length);
             handleFrame(frame);
-            boundary = buffer.indexOf('\n\n');
+            boundaryMatch = /\r?\n\r?\n/.exec(buffer);
           }
         }
 
+        const answerText = finalAnswer ?? partialAnswer;
+        if (!answerText.trim()) {
+          throw new Error('The chat response did not include a verified answer.');
+        }
         const botMsg: Message = {
           id: crypto.randomUUID(),
-          text: partialAnswer,
+          text: answerText,
           isUser: false,
-          sources: partialSources,
+          sources: finalSources ?? partialSources,
+          citations: finalCitations ?? partialCitations,
         };
         const finalMsgs = [...newMsgs, botMsg];
         setMessages(finalMsgs);
@@ -177,30 +278,43 @@ function ChatContent() {
         saveSession(finalMsgs, sid, text);
       } else {
         const data = await res.json();
+        if (typeof data.answer !== 'string' || !data.answer.trim()) {
+          throw new Error('The chat response did not include a verified answer.');
+        }
         const botMsg: Message = {
           id: crypto.randomUUID(),
           text: data.answer,
           isUser: false,
           sources: data.sources,
+          citations: data.citations,
         };
         const finalMsgs = [...newMsgs, botMsg];
         setMessages(finalMsgs);
         saveSession(finalMsgs, sid, text);
       }
-    } catch (e: any) {
-      if (e.name === 'AbortError') {
+    } catch (error: unknown) {
+      const errorMessage = error instanceof Error
+        ? error.message
+        : 'The chat response could not be completed.';
+      if (error instanceof Error && error.name === 'AbortError') {
+        setProgress({ stage: 'error', message: 'Generation stopped.' });
         const stoppedMsg: Message = {
           id: crypto.randomUUID(),
           text: partialAnswer || 'Response generation stopped before any answer was received.',
           isUser: false,
           sources: partialSources,
+          citations: partialCitations,
         };
         const finalMsgs = [...newMsgs, stoppedMsg];
         setMessages(finalMsgs);
         saveSession(finalMsgs, sid, text);
         return;
       }
-      const errMsg: Message = { id: crypto.randomUUID(), text: `Error: ${e.message}`, isUser: false };
+      setProgress({
+        stage: 'error',
+        message: errorMessage || 'The chat response could not be completed.',
+      });
+      const errMsg: Message = { id: crypto.randomUUID(), text: `Error: ${errorMessage}`, isUser: false };
       const finalMsgs = [...newMsgs, errMsg];
       setMessages(finalMsgs);
       saveSession(finalMsgs, sid, text);
@@ -209,6 +323,7 @@ function ChatContent() {
       setLoading(false);
       setStreamingText('');
       setStreamingSources([]);
+      setStreamingCitations([]);
       abortRef.current = null;
       inputRef.current?.focus();
     }
@@ -256,14 +371,12 @@ function ChatContent() {
               ) : (
                 <div className="prose prose-invert prose-sm max-w-none">
                   <ReactMarkdown rehypePlugins={[rehypeHighlight]}>
-                    {msg.text}
+                    {escapeLeadingOrderedListMarkers(msg.text)}
                   </ReactMarkdown>
                 </div>
               )}
               {!msg.isUser && (
-                <p className="text-xs text-text-muted mt-2 border-t border-border-primary pt-2">
-                  Sources: {msg.sources?.length ? msg.sources.join(', ') : 'No sources available'}
-                </p>
+                <SourceReferences sources={msg.sources} citations={msg.citations} />
               )}
             </div>
           </div>
@@ -274,26 +387,31 @@ function ChatContent() {
               {streamingText && (
                 <div className="prose prose-invert prose-sm max-w-none">
                   <ReactMarkdown rehypePlugins={[rehypeHighlight]}>
-                    {streamingText}
+                    {escapeLeadingOrderedListMarkers(streamingText)}
                   </ReactMarkdown>
                 </div>
               )}
-              {streamingSources.length > 0 && (
-                <p className="text-xs text-text-muted mt-2 border-t border-border-primary pt-2">
-                  Sources: {streamingSources.join(', ')}
-                </p>
+              {streamingText.trim() && streamingSources.length > 0 && (
+                <SourceReferences sources={streamingSources} citations={streamingCitations} />
               )}
             </div>
           </div>
         )}
-        {loading && !streamingText && (
+        {loading && (
           <div className="flex justify-start">
-            <div className="bg-bg-tertiary border border-border-primary rounded-2xl rounded-bl-md px-5 py-3">
-              <div className="flex gap-1.5">
-                <span className="w-2 h-2 bg-text-muted rounded-full animate-bounce" style={{animationDelay:'0ms'}} />
-                <span className="w-2 h-2 bg-text-muted rounded-full animate-bounce" style={{animationDelay:'150ms'}} />
-                <span className="w-2 h-2 bg-text-muted rounded-full animate-bounce" style={{animationDelay:'300ms'}} />
+            <div
+              className="bg-bg-tertiary border border-border-primary rounded-2xl rounded-bl-md px-5 py-3"
+              role="status"
+              aria-live="polite"
+            >
+              <div className="flex items-center gap-2 text-sm text-text-primary">
+                <span className="w-2 h-2 bg-accent rounded-full animate-pulse" />
+                <span className="capitalize">{progress?.stage ?? 'starting'}</span>
+                <span className="text-xs text-text-muted">{elapsedSeconds}s elapsed</span>
               </div>
+              <p className="text-xs text-text-muted mt-1">
+                {progress?.message ?? 'Starting your request…'}
+              </p>
             </div>
           </div>
         )}
@@ -335,9 +453,6 @@ function ChatContent() {
 }
 
 export default function ChatPage() {
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => { setMounted(true); }, []);
-  if (!mounted) return null;
   return (
     <Suspense fallback={<div className="flex items-center justify-center h-full text-text-muted text-sm">Loading...</div>}>
       <ChatContent />

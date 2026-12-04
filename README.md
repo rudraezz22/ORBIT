@@ -19,13 +19,13 @@ Ingest files, retrieve relevant passages semantically, and get grounded answers 
 
 ## ✨ What is This?
 
-**ORBIT** is an offline-first retrieval-based AI assistant where you can:
+**ORBIT** is a local-first retrieval-based AI assistant where you can:
 
 1. **📥 Add knowledge** — paste text or upload files (.txt, .pdf, .docx, .md)
 2. **🔎 Retrieve** — semantic chunk retrieval is the default; relationship searches use Cognee graph retrieval
 3. **💬 Chat** — ask questions and get contextual answers with document citations
 
-Cognee remains the knowledge engine. FastEmbed provides local embeddings, Kuzu stores graph relationships, and LiteLLM communicates with the configured model provider.
+Cognee remains the knowledge engine. FastEmbed provides local embeddings, Kuzu stores graph relationships, and LiteLLM communicates with either local Ollama or the optional OpenRouter connected-mode provider.
 
 ---
 
@@ -46,7 +46,7 @@ Cognee retrieval
   └─ Relationship questions: optional TRIPLET_COMPLETION when its index exists
          │
          ▼
-Bounded context + recent conversation → LiteLLM → grounded answer + citations
+Bounded context + recent conversation → LiteLLM (Ollama or OpenRouter) → grounded answer + citations
 ```
 
 ### Retrieval and data flow
@@ -55,7 +55,7 @@ Bounded context + recent conversation → LiteLLM → grounded answer + citation
 - SQLite stores filenames, content hashes, ingestion state, Cognee item IDs, and chunk/page references. Cognee retains the knowledge content and retrieval indexes.
 - Queries merge Cognee's semantic `CHUNKS` and lexical `CHUNKS_LEXICAL` results as individual chunks, preserving source metadata for citations. Follow-up questions can add a history-aware semantic query. Relationship-oriented questions also use `TRIPLET_COMPLETION` when its index exists; if it is missing, the backend logs the condition and continues with chunk retrieval.
 - Retrieved context and recent conversation history are bounded before sending to the LLM. Document text is treated as untrusted input, and unsupported answers should say that the knowledge base lacks enough information.
-- Answers are requested as individual claims with quoted evidence and retrieved chunk IDs. The backend verifies each quote and source ID before adding sentence-level filename/page/chunk citations or emitting the answer over the streaming API.
+- Answers are requested as one concise response with exact quoted evidence and retrieved source IDs. The backend verifies the quotes and source IDs before adding filename/page/chunk citations; citations link to the stored local source file and are emitted with the verified answer over the streaming API.
 
 ### What changed from the earlier architecture
 
@@ -124,6 +124,8 @@ python start_backend.py
 
 > ✅ **Done right?** You'll see something like: `Uvicorn running on http://127.0.0.1:8000`  
 > The backend writes a `.port` file so the frontend knows where to find it automatically.
+
+> ⚠️ **Run only one backend.** If an Orbit backend already answers on the target port, `start_backend.py` stops with `An Orbit backend is already running on http://127.0.0.1:...` instead of starting a second copy. Two backends cannot share the same Kuzu graph: the second one fails ingestion with `Could not set lock on file ... cognee_graph_kuzu (Error: 33)`. Stop the running instance (Ctrl+C) or set `KILL_EXISTING_PORT=true` to replace it.
 
 > ⏳ **First time?** `pip install` might take 2-3 minutes. That's normal.
 
@@ -219,13 +221,24 @@ ORBIT/
 
 ### Environment Variables (`.env`)
 
-Create a `.env` file in the project root:
+Create a `.env` file in the project root. Local Ollama is the default and does not require an API key:
 
 ```env
-OPENROUTER_API_KEY=sk-your-key-here
-LLM_MODEL=openrouter/meta-llama/llama-3.1-8b-instruct
+LLM_PROVIDER=ollama
+OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_MODEL=qwen3:4b
+OLLAMA_MAX_OUTPUT_TOKENS=768
+OLLAMA_MAX_CONTEXT_CHARS=8000
+OLLAMA_MAX_HISTORY_CHARS=2000
 GRAPH_PROVIDER=kuzu
-LLM_TIMEOUT_SECONDS=60
+LLM_TIMEOUT_SECONDS=300
+DOCUMENT_INGESTION_TIMEOUT_SECONDS=5400
+OLLAMA_STRUCTURED_OUTPUT_CONCURRENCY=1
+OLLAMA_STRUCTURED_OUTPUT_TIMEOUT_SECONDS=120
+OLLAMA_STRUCTURED_OUTPUT_MAX_RETRIES=1
+OLLAMA_STRUCTURED_OUTPUT_RETRY_DELAY_SECONDS=1
+OLLAMA_REQUEST_MAX_RETRIES=1
+OLLAMA_REQUEST_RETRY_DELAY_SECONDS=1
 MAX_TEXT_LENGTH=100000
 MAX_UPLOAD_BYTES=10485760
 MAX_RETRIEVAL_CONTEXT_CHARS=12000
@@ -233,7 +246,21 @@ MAX_CONVERSATION_HISTORY_CHARS=8000
 RETRIEVAL_TOP_K=8
 ```
 
-> 🔑 **Get an API key:** Sign up at [OpenRouter](https://openrouter.ai) and create a key.
+Install and start Ollama separately, then download the model explicitly in a terminal:
+
+```bash
+ollama pull qwen3:4b
+ollama serve
+```
+
+The application never installs or pulls a model on startup. If Ollama is unavailable, answer generation reports an error; it never falls back to a cloud provider.
+Ollama chat generations use local JSON-schema-constrained output and a configurable 768-token output budget by default (`OLLAMA_MAX_OUTPUT_TOKENS`), with separate bounds for retrieved context (8,000 characters) and recent history (2,000 characters). Adjust these settings if your hardware and response length requirements differ. Truncated or malformed output returns a controlled error; answers that cannot be grounded produce the safe insufficient-information response. Verified citations link to their stored source file, opening PDFs at the cited page when available.
+
+All application-originated local model generations share the configured concurrency limit. Structured requests reuse a pooled HTTP client, have a short connection timeout and a bounded response timeout, and retry transient network/time-out failures only; permanent client errors are not retried. Chat/title requests retry transient connection failures once by default. `OLLAMA_REQUEST_MAX_RETRIES` and `OLLAMA_REQUEST_RETRY_DELAY_SECONDS` bound that chat/title retry behavior. Cognee's chunk batch size follows the structured-output concurrency limit instead of its much larger default. The overall ingestion deadline defaults to 5400 seconds (90 minutes), matching the frontend ingestion timeout in `app/lib/api.ts`. Before falling back, a knowledge graph whose JSON was cut off by the output budget or failed schema validation keeps every completed node and each edge that resolves to a real node, so the entities the model already finished are not thrown away (`structured_output_salvaged` in the application log). If graph or summary extraction still fails, the pipeline uses an empty graph or the original chunk text as its summary fallback and continues to Cognee's index stage. The document is reported as `partial` with a warning; semantic text remains searchable, but missing graph extraction is not reported as complete.
+
+The chat stream reports retrieval, prompt preparation, generation, and verification progress while the verified answer is prepared. Timing logs include stage durations and available token counts, but never document contents, private conversation text, or API keys.
+
+For connected mode, set `LLM_PROVIDER=openrouter`, configure `OPENROUTER_API_KEY` with your own key, and choose the model in `LLM_MODEL`. The API health response separates backend liveness, Ollama service reachability, and the most recently observed generation outcome. It does not run a model generation as a health probe; the frontend shows an independent AI-service warning when Ollama is unreachable or a generation has failed.
 
 ### Available LLM Models
 
@@ -258,7 +285,7 @@ You can change the model in Settings → LLM Model:
 | 💾 Sessions | better-sqlite3 (direct) |
 | ⚙️ Backend | FastAPI + Uvicorn |
 | 🧠 AI Memory | Cognee 1.2.2 (graph-RAG) |
-| 🤖 LLM | LiteLLM + OpenRouter |
+| 🤖 LLM | LiteLLM + Ollama (local) / optional OpenRouter |
 | 📐 Embeddings | FastEmbed (BAAI/bge-small-en-v1.5) |
 | 🕸️ Graph DB | Kuzu |
 
@@ -269,7 +296,7 @@ You can change the model in Settings → LLM Model:
 - `pypdf` and `python-docx` handle PDF and DOCX text extraction. `pytest` is isolated in `requirements-dev.txt`.
 - Chat sessions and document metadata use the shared SQLite database at `data/database/cognee.db`.
 - Cognee's native graph and LanceDB layout remains under `data/cognee/system/databases`; extracted data is under `data/cognee/storage`. FastEmbed uses `data/models/fastembed`, and frontend/backend resolve the same absolute SQLite path from the project root.
-- Storage is local, but prompts and retrieved document excerpts are sent to the configured LLM endpoint. With the example OpenRouter configuration, that endpoint is hosted remotely.
+- With `LLM_PROVIDER=ollama`, prompts and retrieved excerpts are sent to the configured local Ollama service only. OpenRouter is used only when explicitly selected with `LLM_PROVIDER=openrouter`. Local inference does not by itself guarantee an offline first-run setup: Python dependencies and uncached embedding models may still need to be installed/downloaded. The automated tests mock LLM responses and do not certify full end-to-end offline operation.
 
 ### Existing data and migration
 

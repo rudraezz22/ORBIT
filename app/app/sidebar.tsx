@@ -3,11 +3,13 @@
 import { useState, useEffect, useCallback } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { classifyBackendHealth } from '@/lib/backend-health.mjs';
+import { newChatPath } from '@/lib/chat-session.mjs';
 
 interface ChatSession {
   id: string;
   name: string;
-  messages: any[];
+  messages: unknown[];
 }
 
 const navItems = [
@@ -20,14 +22,43 @@ const navItems = [
 export default function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
-  const [connected, setConnected] = useState(false);
+  const [connected, setConnected] = useState<boolean | null>(null);
+  const [aiWarning, setAiWarning] = useState(false);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
 
   useEffect(() => {
-    api.health().then(() => setConnected(true)).catch(() => setConnected(false));
+    let active = true;
+    let timer: number | undefined;
+    let controller: AbortController | undefined;
+
+    const checkHealth = async () => {
+      controller = new AbortController();
+      try {
+        const health = await api.health(controller.signal);
+        if (!active || controller.signal.aborted) return;
+        const status = classifyBackendHealth(health);
+        setConnected(status.connected);
+        setAiWarning(status.aiWarning);
+      } catch (error) {
+        if (!active || controller.signal.aborted) return;
+        console.warn('Backend health check failed.', error);
+        const status = classifyBackendHealth(null);
+        setConnected(status.connected);
+        setAiWarning(status.aiWarning);
+      } finally {
+        if (active) timer = window.setTimeout(checkHealth, 15000);
+      }
+    };
+
+    void checkHealth();
+    return () => {
+      active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+      controller?.abort();
+    };
   }, []);
 
   const refreshSessions = useCallback(async () => {
@@ -38,7 +69,8 @@ export default function Sidebar() {
   }, []);
 
   useEffect(() => {
-    refreshSessions();
+    const timer = window.setTimeout(() => { void refreshSessions(); }, 0);
+    return () => window.clearTimeout(timer);
   }, [pathname, refreshSessions]);
 
   useEffect(() => {
@@ -47,9 +79,13 @@ export default function Sidebar() {
   }, [refreshSessions]);
 
   const newChat = async () => {
-    const data = await api.getSessions();
-    setSessions(data);
-    router.push('/chat');
+    setMenuOpenId(null);
+    setEditingId(null);
+    try {
+      const data = await api.getSessions();
+      setSessions(data);
+    } catch { /* keep existing sidebar list */ }
+    router.push(newChatPath());
   };
 
   const selectSession = (id: string) => {
@@ -89,10 +125,21 @@ export default function Sidebar() {
       <div className="p-5 border-b border-border-primary">
         <h2 className="text-lg font-semibold text-text-primary">ORBIT</h2>
         <p className="text-xs text-text-muted mt-0.5">Offline Retrieval Intelligence</p>
-        <div className="mt-3 flex items-center gap-2">
-          <span className={`inline-block w-2 h-2 rounded-full ${connected ? 'bg-accent-green' : 'bg-accent-red'}`} />
-          <span className="text-xs text-text-secondary">{connected ? 'Connected' : 'Disconnected'}</span>
+        <div className="mt-3 flex items-center gap-2" aria-live="polite">
+          <span className={`inline-block w-2 h-2 rounded-full ${
+            connected === null
+              ? 'bg-text-muted'
+              : connected
+                ? 'bg-accent-green'
+                : 'bg-accent-red'
+          }`} />
+          <span className="text-xs text-text-secondary">
+            {connected === null ? 'Checking…' : connected ? 'Connected' : 'Disconnected'}
+          </span>
         </div>
+        {connected && aiWarning && (
+          <p className="mt-1 text-xs text-amber-400" role="status">AI service warning</p>
+        )}
       </div>
 
       <button

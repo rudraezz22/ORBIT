@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useMemo } from 'react';
+import type { MouseEvent } from 'react';
 import dynamic from 'next/dynamic';
 import dagre from 'dagre';
 import type { Node, Edge } from 'reactflow';
@@ -87,11 +88,35 @@ export default function GraphPage() {
   const [graphData, setGraphData] = useState<GraphData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [mounted, setMounted] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null);
 
-  useEffect(() => { setMounted(true); }, []);
+  useEffect(() => {
+    let active = true;
+    api.getGraph()
+      .then(data => {
+        if (active) {
+          if (data?.status === 'error') {
+            setError('The knowledge graph could not be loaded.');
+            setGraphData({ nodes: [], edges: [] });
+            return;
+          }
+          setGraphData(data);
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setError(error instanceof Error ? error.message : String(error));
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const loadGraph = useCallback(async () => {
     setLoading(true);
@@ -99,15 +124,18 @@ export default function GraphPage() {
     setSelectedNode(null);
     try {
       const data = await api.getGraph();
+      if (data?.status === 'error') {
+        setError('The knowledge graph could not be loaded.');
+        setGraphData({ nodes: [], edges: [] });
+        return;
+      }
       setGraphData(data);
-    } catch (e: any) {
-      setError(e.message);
+    } catch (error: unknown) {
+      setError(error instanceof Error ? error.message : String(error));
     } finally {
       setLoading(false);
     }
   }, []);
-
-  useEffect(() => { loadGraph(); }, [loadGraph]);
 
   const isEmpty = !graphData?.nodes?.length;
 
@@ -141,7 +169,7 @@ export default function GraphPage() {
     }));
   }, [filtered]);
 
-  const onNodeClick = useCallback((_: any, node: Node) => {
+  const onNodeClick = useCallback((_: MouseEvent, node: Node) => {
     const found = graphData?.nodes.find(n => n.id === node.id) || null;
     setSelectedNode(found);
   }, [graphData]);
@@ -199,18 +227,16 @@ export default function GraphPage() {
               <p className="text-text-muted text-sm">No graph data yet. Ingest some content first.</p>
             </div>
           ) : (
-            mounted && (
-              <ReactFlow
-                nodes={rfNodes}
-                edges={rfEdges}
-                fitView
-                onNodeClick={onNodeClick}
-                className="bg-bg-primary"
-              >
-                <Background color="#2a2d3a" gap={20} />
-                <Controls className="bg-bg-secondary border border-border-primary rounded-lg" />
-              </ReactFlow>
-            )
+            <ReactFlow
+              nodes={rfNodes}
+              edges={rfEdges}
+              fitView
+              onNodeClick={onNodeClick}
+              className="bg-bg-primary"
+            >
+              <Background color="#2a2d3a" gap={20} />
+              <Controls className="bg-bg-secondary border border-border-primary rounded-lg" />
+            </ReactFlow>
           )}
         </div>
       </div>

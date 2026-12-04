@@ -59,6 +59,25 @@ def test_document_and_chat_records_persist_after_store_reopen(tmp_path):
     )
 
 
+def test_document_listing_survives_store_reopen(tmp_path):
+    database_path = tmp_path / "database" / "app.sqlite"
+    first_store = KnowledgeStore(database_path, tmp_path / "missing.json")
+    document, _ = first_store.register_document(
+        "stable-partial-id",
+        "partial.txt",
+        "text/plain",
+        b"partial content",
+        [{"chunk": 1, "page": None}],
+    )
+    first_store.update_status(document["id"], "partial", "Graph extraction failed.")
+
+    reopened_store = KnowledgeStore(database_path, tmp_path / "missing.json")
+    persisted_documents = reopened_store.list_documents()
+
+    assert persisted_documents == [reopened_store.get_document(document["id"])]
+    assert persisted_documents[0]["status"] == "partial"
+
+
 def test_active_ingestion_is_not_claimed_twice_and_orphan_can_retry(
     tmp_path,
     monkeypatch,
@@ -106,3 +125,23 @@ def test_active_ingestion_is_not_claimed_twice_and_orphan_can_retry(
     assert retry["id"] == first["id"]
     assert retry["status"] == "processing"
     assert store.get_chunk_reference(first["id"], 1)["page_number"] == 2
+
+
+def test_orphaned_processing_documents_are_marked_failed(tmp_path, monkeypatch):
+    store = KnowledgeStore(tmp_path / "database.sqlite", tmp_path / "missing.json")
+    document, _ = store.register_document(
+        "interrupted-id",
+        "interrupted.txt",
+        "text/plain",
+        b"interrupted content",
+        [{"chunk": 1, "page": None}],
+    )
+    monkeypatch.setattr(store, "_process_is_running", lambda process_id: False)
+
+    recovered = store.recover_orphaned_processing_documents()
+    interrupted = store.get_document(document["id"])
+
+    assert recovered == 1
+    assert interrupted["status"] == "failed"
+    assert interrupted["processing_pid"] is None
+    assert "interrupted" in interrupted["error"].lower()
